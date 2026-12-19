@@ -4,6 +4,7 @@ import html as _html
 import io
 import json
 import re
+import tempfile
 import time
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from PIL import Image
 
 APP_DIR = Path(__file__).resolve().parent
 MODEL_PATH = APP_DIR / "best_model.keras"
+H5_MODEL_PATH = APP_DIR / "best_model.h5"
 CONFIG_PATH = APP_DIR / "model_config.json"
 CSS_PATH = APP_DIR / "style.css"
 
@@ -22,7 +24,7 @@ st.set_page_config(
     page_title="Klasifikasi Penyakit Daun Kentang",
     page_icon="🥔",
     layout="wide",
-    initial_sidebar_state="auto",
+    initial_sidebar_state="expanded",
 )
 
 # ---------------------------------------------------------------------------
@@ -100,6 +102,14 @@ CLASS_META = {
     },
 }
 
+DEFAULT_CONFIG = {
+    "model": "Model CNN",
+    "img_size": 224,
+    "use_clahe": False,
+    "class_names": ["Early Blight", "Late Blight", "Healthy"],
+    "scenario": "Default",
+}
+
 
 def class_key(name: str) -> str:
     n = re.sub(r"[^a-z]+", " ", str(name).lower())
@@ -117,31 +127,22 @@ def meta_for(name: str) -> dict:
 
 
 # ---------------------------------------------------------------------------
-# Model dan preprocessing (logika asli dipertahankan)
+# Model dan konfigurasi (mendukung file lokal & unggahan dari sidebar)
 # ---------------------------------------------------------------------------
-@st.cache_data
-def load_config():
-    if not CONFIG_PATH.exists():
-        raise FileNotFoundError(
-            f"File konfigurasi tidak ditemukan: {CONFIG_PATH.name}. "
-            "Letakkan model_config.json di folder yang sama dengan app.py."
-        )
-    with CONFIG_PATH.open("r", encoding="utf-8") as f:
-        return json.load(f)
+@st.cache_resource
+def load_model_from_path(path_str: str):
+    return tf.keras.models.load_model(path_str, compile=False)
 
 
 @st.cache_resource
-def load_model():
-    if not MODEL_PATH.exists():
-        raise FileNotFoundError(
-            f"File model tidak ditemukan: {MODEL_PATH.name}. "
-            "Letakkan best_model.keras di folder yang sama dengan app.py."
-        )
-    return tf.keras.models.load_model(MODEL_PATH, compile=False)
+def load_model_from_bytes(file_bytes: bytes, suffix: str):
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp.write(file_bytes)
+        tmp_path = tmp.name
+    return tf.keras.models.load_model(tmp_path, compile=False)
 
 
 def prepare_image(pil_image, config):
-    """Mengembalikan (hasil resize, hasil akhir setelah CLAHE opsional) sebagai RGB uint8."""
     size = int(config.get("img_size", 224))
     img = np.array(pil_image.convert("RGB"))
     resized = cv2.resize(img, (size, size), interpolation=cv2.INTER_AREA)
@@ -155,9 +156,7 @@ def prepare_image(pil_image, config):
 
 
 def preprocess_image(pil_image, config):
-    """Meniru preprocessing notebook: RGB, resize, CLAHE opsional."""
     _, final = prepare_image(pil_image, config)
-    # Notebook memasukkan citra RGB dengan rentang 0-255.
     return np.expand_dims(final.astype(np.float32), axis=0)
 
 
@@ -180,70 +179,6 @@ def data_uri(arr_or_img, max_side=900, quality=88) -> str:
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=quality)
     return "data:image/jpeg;base64," + base64.b64encode(buf.getvalue()).decode()
-
-
-LEAF_ICON = (
-    '<svg viewBox="0 0 100 100"><path d="M50 4C20 24 12 56 30 82c8 11 17 15 20 15s12-4 20-15c18-26 10-58-20-78z" '
-    'fill="currentColor"/><path d="M50 14V96M50 40L34 28M50 54L30 42M50 68L34 58M50 40l16-12M50 54l20-12M50 68l16-10" '
-    'stroke="rgba(15,61,46,.55)" stroke-width="2.2" fill="none" stroke-linecap="round"/></svg>'
-)
-
-HERO_ART = """
-<svg viewBox="0 0 400 480" aria-hidden="true">
-  <defs>
-    <linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#7fc47a"/><stop offset="1" stop-color="#1f7a4a"/></linearGradient>
-    <linearGradient id="bm" x1="0" x2="1"><stop offset="0" stop-color="#d7f58c" stop-opacity="0"/><stop offset=".5" stop-color="#e9ffb0"/><stop offset="1" stop-color="#d7f58c" stop-opacity="0"/></linearGradient>
-  </defs>
-  <g class="leaf-sway">
-    <path d="M200 20C80 90 40 230 110 340C150 400 190 430 200 440C210 430 250 400 290 340C360 230 320 90 200 20Z" fill="url(#lg)" opacity=".96"/>
-    <path d="M200 440V478" stroke="#2f7d52" stroke-width="7" stroke-linecap="round"/>
-    <g stroke="rgba(10,50,35,.38)" stroke-width="3" fill="none" stroke-linecap="round">
-      <path d="M200 36V440"/>
-      <path d="M200 110C165 100 140 85 120 70M200 160C160 150 125 135 98 115M200 215C155 208 115 192 84 168M200 270C160 266 125 252 100 232M200 325C170 322 142 312 124 298"/>
-      <path d="M200 110C235 100 260 85 280 70M200 160C240 150 275 135 302 115M200 215C245 208 285 192 316 168M200 270C240 266 275 252 300 232M200 325C230 322 258 312 276 298"/>
-    </g>
-    <g>
-      <circle cx="148" cy="200" r="24" fill="#5b3a1c" opacity=".86"/>
-      <circle cx="148" cy="200" r="15" fill="none" stroke="#c9944a" stroke-width="2.5" opacity=".9"/>
-      <circle cx="148" cy="200" r="7" fill="none" stroke="#c9944a" stroke-width="2.5" opacity=".9"/>
-      <circle cx="148" cy="200" r="34" fill="none" stroke="#e8d36a" stroke-width="5" opacity=".38"/>
-      <ellipse cx="256" cy="292" rx="22" ry="17" fill="#3f4a2c" opacity=".75"/>
-    </g>
-    <g class="mark" fill="none" stroke="#e4f7a8" stroke-width="3.4" stroke-linecap="round">
-      <path d="M104 168v-18h18M192 168v-18h-18M104 232v18h18M192 232v18h-18" transform="translate(0 0)"/>
-    </g>
-    <g class="mark m2" fill="none" stroke="#e4f7a8" stroke-width="3.4" stroke-linecap="round">
-      <path d="M226 262v-16h16M286 262v-16h-16M226 322v16h16M286 322v16h-16"/>
-    </g>
-  </g>
-  <g class="beam"><rect x="60" y="0" width="280" height="4" rx="2" fill="url(#bm)"/><rect x="60" y="-26" width="280" height="26" fill="url(#bm)" opacity=".18"/></g>
-  <text x="206" y="150" fill="#eaf8c4" font-size="14" font-family="Figtree,sans-serif" opacity=".92">bercak terdeteksi</text>
-</svg>
-"""
-
-
-def render_hero(config):
-    model = config.get("model", "Model CNN")
-    size = int(config.get("img_size", 224))
-    clahe = "CLAHE aktif" if config.get("use_clahe", False) else "Tanpa CLAHE"
-    classes = config.get("class_names", ["Early blight", "Late blight", "Healthy"])
-    chips = "".join(
-        f'<span class="chip">{esc(c)}</span>'
-        for c in [model, f"Input {size}×{size}", clahe, f"{len(classes)} kelas"]
-    )
-    html(
-        f"""
-        <div class="hero">
-          <div class="hero-copy">
-            <div class="hero-title">Periksa kesehatan daun kentang dari satu foto</div>
-            <div class="hero-text">Unggah foto daun, lalu model mengenali apakah daun terkena
-            Early blight, Late blight, atau masih sehat, lengkap dengan tingkat keyakinan dan saran perawatan.</div>
-            <div>{chips}</div>
-          </div>
-          <div class="hero-art">{HERO_ART}</div>
-        </div>
-        """
-    )
 
 
 def section(title, sub=""):
@@ -370,111 +305,188 @@ def render_result(res, config, show_pre, threshold):
 
 
 # ---------------------------------------------------------------------------
-# Halaman
+# Load CSS
 # ---------------------------------------------------------------------------
 if CSS_PATH.exists():
-    html(f"<style>{CSS_PATH.read_text(encoding='utf-8')}</style>")
+    st.markdown(f"<style>{CSS_PATH.read_text(encoding='utf-8')}</style>", unsafe_allow_html=True)
 
-try:
-    config = load_config()
-    config_error = None
-except Exception as exc:  # noqa: BLE001
-    config, config_error = {}, exc
-
-class_names = config.get("class_names", ["Early blight", "Late blight", "Healthy"])
-
-# ----- Sidebar -----
+# ---------------------------------------------------------------------------
+# Sidebar: Pengaturan Model (sesuai desain forest green)
+# ---------------------------------------------------------------------------
 with st.sidebar:
     html(
-        f"""
-        <div class="brand"><div class="brand-ico">{LEAF_ICON}</div>
-          <div><div class="brand-t disp">Ruang Periksa</div><div class="brand-s">Klasifikasi daun kentang</div></div></div>
         """
-    )
-    html('<div class="side-h">Pengaturan</div>')
-    show_pre = st.toggle("Tampilkan foto setelah diproses", value=True)
-    threshold = st.slider("Ambang peringatan keyakinan (%)", 50, 95, 70, 5)
-
-    html('<div class="side-h">Warna kelas</div>')
-    legend = "".join(
-        f'<div class="k-{class_key(c)}"><i></i>{esc(c)}</div>' for c in class_names
-    )
-    html(f'<div class="legend">{legend}</div>')
-
-    html('<div class="side-h">Informasi model</div>')
-    size = int(config.get("img_size", 224))
-    html(
-        f"""
-        <div class="mini-grid">
-          <div class="mini"><b>{len(class_names)}</b><span>kelas</span></div>
-          <div class="mini"><b>{size}×{size}</b><span>ukuran input</span></div>
-          <div class="mini"><b>{'Aktif' if config.get('use_clahe', False) else 'Mati'}</b><span>CLAHE</span></div>
-          <div class="mini"><b>{esc(config.get('scenario', '-'))}</b><span>skenario</span></div>
+        <div class="brand">
+          <div class="brand-ico">🥔</div>
+          <div>
+            <div class="brand-t disp">Ruang Periksa</div>
+            <div class="brand-s">– Klasifikasi Daun Kentang</div>
+          </div>
         </div>
         """
     )
 
-render_hero(config)
-
-if config_error is not None:
-    st.error(f"Gagal memuat konfigurasi: {config_error}")
-    st.info(
-        "Pastikan best_model.keras dan model_config.json berada satu folder "
-        "dengan app.py, lalu jalankan kembali aplikasi."
+    html('<div class="side-h">Pengaturan Model</div>')
+    uploaded_model = st.file_uploader(
+        "Unggah file model (.keras / .h5)",
+        type=["keras", "h5"],
+        key="model_uploader",
+        help="Unggah file model Deep Learning berformat .keras atau .h5",
     )
-    st.stop()
-
-try:
-    with st.spinner("Memuat model..."):
-        model = load_model()
-except Exception as exc:  # noqa: BLE001
-    st.error(f"Gagal memuat model: {exc}")
-    st.info(
-        "Pastikan best_model.keras dan model_config.json berada satu folder "
-        "dengan app.py, lalu jalankan kembali aplikasi."
+    uploaded_config = st.file_uploader(
+        "Unggah model_config.json (opsional)",
+        type=["json"],
+        key="config_uploader",
+        help="Jika tidak diunggah, aplikasi akan memakai konfigurasi bawaan.",
     )
-    st.stop()
 
+    html('<div class="side-h">Ambang Keyakinan</div>')
+    show_pre = st.toggle("Tampilkan foto setelah diproses", value=True)
+    threshold = st.slider("Ambang peringatan (%)", 50, 95, 70, 5)
+
+# ---------------------------------------------------------------------------
+# Resolusi Config & Model
+# ---------------------------------------------------------------------------
+config = DEFAULT_CONFIG.copy()
+config_status = "Default"
+if uploaded_config is not None:
+    try:
+        config.update(json.loads(uploaded_config.getvalue().decode("utf-8")))
+        config_status = "Config Diunggah"
+    except Exception as exc:  # noqa: BLE001
+        st.sidebar.error(f"Config tidak valid: {exc}")
+elif CONFIG_PATH.exists():
+    try:
+        config.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+        config_status = "Config Lokal"
+    except Exception as exc:  # noqa: BLE001
+        st.sidebar.error(f"Config lokal rusak: {exc}")
+
+model = None
+model_error = None
+model_source = None
+
+if uploaded_model is not None:
+    try:
+        suffix = Path(uploaded_model.name).suffix or ".keras"
+        with st.spinner("Memuat model yang diunggah..."):
+            model = load_model_from_bytes(uploaded_model.getvalue(), suffix)
+        model_source = uploaded_model.name
+    except Exception as exc:  # noqa: BLE001
+        model_error = str(exc)
+elif MODEL_PATH.exists():
+    try:
+        with st.spinner("Memuat best_model.keras..."):
+            model = load_model_from_path(str(MODEL_PATH))
+        model_source = MODEL_PATH.name
+    except Exception as exc:  # noqa: BLE001
+        model_error = str(exc)
+elif H5_MODEL_PATH.exists():
+    try:
+        with st.spinner("Memuat best_model.h5..."):
+            model = load_model_from_path(str(H5_MODEL_PATH))
+        model_source = H5_MODEL_PATH.name
+    except Exception as exc:  # noqa: BLE001
+        model_error = str(exc)
+
+class_names = config.get("class_names", ["Early Blight", "Late Blight", "Healthy"])
+size = int(config.get("img_size", 224))
+
+# Status badges di bagian bawah sidebar
+with st.sidebar:
+    m_badge = f'<span class="pill ok">✓ Model Siap</span>' if model is not None else '<span class="pill wait">◷ Menunggu File</span>'
+    c_badge = f'<span class="pill subtle">{esc(config_status)}</span>'
+    html(f'<div class="pill-row">{m_badge}{c_badge}</div>')
+    if model_source:
+        html(f'<div class="side-file">Aktif: <b>{esc(model_source)}</b></div>')
+
+# ---------------------------------------------------------------------------
+# Header Utama
+# ---------------------------------------------------------------------------
+html(
+    """
+    <div class="page-head">
+      <div class="page-title disp">🥔 Klasifikasi Penyakit Daun Kentang</div>
+      <div class="page-sub">Aplikasi deteksi kondisi daun kentang (<b>Early Blight</b>, <b>Late Blight</b>, atau <b>Healthy</b>) menggunakan model Deep Learning.</div>
+    </div>
+    """
+)
+
+if model_error is not None:
+    html(
+        f"""
+        <div class="alert-banner err">
+          <div class="alert-body">
+            <b>⚠️ Gagal memuat file model</b>
+            <span>{esc(model_error)}</span>
+          </div>
+        </div>
+        """
+    )
+elif model is None:
+    html(
+        """
+        <div class="alert-banner">
+          <div class="alert-body">
+            <b>⚠️ File model (<code>best_model.keras</code> atau <code>.h5</code>) belum ditemukan.</b>
+            <span>Salin file model ke folder proyek ini atau unggah melalui panel sebelah kiri.</span>
+          </div>
+        </div>
+        """
+    )
+
+# ---------------------------------------------------------------------------
+# Tabs Utama
+# ---------------------------------------------------------------------------
 tab_cls, tab_kenali, tab_kerja, tab_tentang = st.tabs(
-    ["🔬 Klasifikasi", "🍂 Kenali penyakit", "⚙️ Cara kerja", "ℹ️ Tentang"]
+    [" Klasifikasi", " Kenali Penyakit", " Cara Kerja", " Tentang"]
 )
 
 # ----- Tab Klasifikasi -----
 with tab_cls:
-    section("Mulai dari satu foto daun", "Foto satu daun dari dekat dengan cahaya alami agar bercak terlihat jelas.")
-    source = st.radio(
-        "Sumber foto",
-        ["📁 Unggah file", "📷 Ambil dari kamera"],
-        horizontal=True,
-        label_visibility="collapsed",
-    )
-    if source.startswith("📁"):
-        uploaded_file = st.file_uploader(
-            "Pilih gambar daun kentang",
-            type=["jpg", "jpeg", "png", "bmp"],
+    col_up, col_guide = st.columns([1.25, 1], gap="large")
+
+    with col_up:
+        source = st.radio(
+            "Sumber foto",
+            ["📁 Unggah File", "📷 Ambil dari Kamera"],
+            horizontal=True,
             label_visibility="collapsed",
         )
-    else:
-        uploaded_file = st.camera_input("Ambil foto daun", label_visibility="collapsed")
+        if source.startswith("📁"):
+            uploaded_file = st.file_uploader(
+                "Pilih gambar daun kentang",
+                type=["jpg", "jpeg", "png", "bmp"],
+                key="leaf_uploader",
+                label_visibility="collapsed",
+            )
+        else:
+            uploaded_file = st.camera_input("Ambil foto daun", label_visibility="collapsed")
 
-    if uploaded_file is None:
+    with col_guide:
         html(
-            f"""
-            <div class="empty">
-              <div class="empty-art">{LEAF_ICON}</div>
-              <div>
-                <h4>Belum ada foto daun</h4>
-                <p>Pilih foto di atas. Tidak perlu diedit, aplikasi akan menyesuaikan ukurannya sendiri.</p>
-                <div class="steps">
-                  <div><b>1</b>Siapkan foto satu daun</div>
-                  <div><b>2</b>Tekan Klasifikasikan</div>
-                  <div><b>3</b>Baca hasil dan saran</div>
+            """
+            <div class="guide-card">
+              <div class="guide-steps">
+                <div class="g-step"><span>1</span><b>Siapkan foto</b><small>Satu daun jelas</small></div>
+                <div class="g-arrow">›</div>
+                <div class="g-step"><span>2</span><b>Klasifikasi</b><small>Tekan tombol</small></div>
+                <div class="g-arrow">›</div>
+                <div class="g-step"><span>3</span><b>Lihat hasil</b><small>&amp; saran rawat</small></div>
+              </div>
+              <div class="guide-examples">
+                <div class="ge-title">Contoh Daun: Early Blight, Late Blight, Sehat</div>
+                <div class="ge-row">
+                  <div class="ge-item k-early"><span class="ge-dot"></span><b>Early Blight</b><small>Bercak cincin cokelat &amp; halo kuning</small></div>
+                  <div class="ge-item k-late"><span class="ge-dot"></span><b>Late Blight</b><small>Bercak basah abu-abu / kehitaman</small></div>
+                  <div class="ge-item k-healthy"><span class="ge-dot"></span><b>Sehat</b><small>Hijau merata tanpa bercak</small></div>
                 </div>
               </div>
             </div>
             """
         )
-    else:
+
+    if uploaded_file is not None:
         try:
             raw = uploaded_file.getvalue()
             pil_image = Image.open(io.BytesIO(raw)).convert("RGB")
@@ -483,6 +495,7 @@ with tab_cls:
             uri = data_uri(pil_image)
 
             go = st.session_state.pop("_go", False)
+            st.write("")
             left, right = st.columns([1.15, 1], gap="large")
             with left:
                 card = st.empty()
@@ -501,13 +514,17 @@ with tab_cls:
                     """
                 )
                 st.write("")
+                btn_disabled = model is None
                 st.button(
                     "Klasifikasikan gambar",
                     type="primary",
+                    disabled=btn_disabled,
                     on_click=lambda: st.session_state.update(_go=True),
                 )
+                if btn_disabled:
+                    st.caption("Unggah file model (`.keras` atau `.h5`) di panel kiri terlebih dahulu untuk mengaktifkan tombol ini.")
 
-            if go:
+            if go and model is not None:
                 with st.spinner("Model sedang menganalisis pola pada daun..."):
                     t0 = time.perf_counter()
                     x = preprocess_image(pil_image, config)
@@ -530,7 +547,7 @@ with tab_cls:
         except Exception as exc:  # noqa: BLE001
             st.error(f"Gambar gagal diproses: {exc}")
 
-# ----- Tab Kenali penyakit -----
+# ----- Tab Kenali Penyakit -----
 with tab_kenali:
     section("Kenali ketiga kelas", "Ringkasan ciri dan langkah umum. Gunakan sebagai pengantar, bukan pengganti ahli.")
     cards = ""
@@ -545,7 +562,7 @@ with tab_kenali:
         )
     html(f'<div class="dz-grid">{cards}</div>')
 
-# ----- Tab Cara kerja -----
+# ----- Tab Cara Kerja -----
 with tab_kerja:
     section("Dari foto menjadi prediksi", "Lima tahap yang dijalankan setiap kali Anda menekan tombol Klasifikasikan.")
     clahe_txt = (
